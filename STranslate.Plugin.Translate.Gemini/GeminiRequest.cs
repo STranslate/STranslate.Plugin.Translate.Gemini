@@ -1,29 +1,52 @@
+using System.Web;
+
 namespace STranslate.Plugin.Translate.Gemini;
 
 internal static class GeminiRequest
 {
     public static (string Url, Options? Options) Create(Settings settings)
     {
-        var model = settings.Model.Trim();
-        if (model.Length == 0)
-            model = "gemini-flash-latest";
-
         var endpoint = new UriBuilder(settings.Url);
-        if (endpoint.Path == "/")
-            endpoint.Path = $"/v1beta/models/{model}:streamGenerateContent";
-
-        const string query = "alt=sse";
-        if (endpoint.Scheme == Uri.UriSchemeHttps &&
-            endpoint.Host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase))
+        var (directory, known) = GetDirectory(endpoint.Uri, settings.Url.TrimEnd().EndsWith('#'));
+        if (known)
         {
-            endpoint.Query = query;
-            return (endpoint.Uri.AbsoluteUri, new Options
-            {
-                Headers = new Dictionary<string, string> { ["x-goog-api-key"] = settings.ApiKey }
-            });
+            var id = settings.Model?.Trim();
+            var model = string.IsNullOrEmpty(id) ? "gemini-flash-latest" : id;
+            const string action = "streamGenerateContent";
+            endpoint.Path = $"{directory}/{Uri.EscapeDataString(model)}:{action}";
         }
+        return Authorize(endpoint, settings.ApiKey, true);
+    }
 
-        endpoint.Query = $"{query}&key={settings.ApiKey}";
-        return (endpoint.Uri.ToString(), null);
+    private static (string Path, bool Known) GetDirectory(Uri uri, bool forced)
+    {
+        var path = uri.AbsolutePath.TrimEnd('/');
+        var segment = path.LastIndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+        if (segment >= 0 && (path.EndsWith(":generateContent", StringComparison.OrdinalIgnoreCase) ||
+            path.EndsWith(":streamGenerateContent", StringComparison.OrdinalIgnoreCase)))
+            return (path[..(segment + "/models".Length)], true);
+        if (forced) return (path, false);
+        if (path.Length == 0) return ("/v1beta/models", true);
+        if (path.EndsWith("/models", StringComparison.OrdinalIgnoreCase)) return (path, true);
+        if (path.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            return (path + "/models", true);
+        return (path, false);
+    }
+
+    private static (string Url, Options? Options) Authorize(UriBuilder endpoint, string key, bool stream)
+    {
+        var query = HttpUtility.ParseQueryString(endpoint.Query);
+        query.Remove("alt");
+        if (stream) query["alt"] = "sse";
+        Options? options = null;
+        if (endpoint.Scheme == Uri.UriSchemeHttps && endpoint.Host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase))
+        {
+            query.Remove("key");
+            options = new Options { Headers = new() { ["x-goog-api-key"] = key } };
+        }
+        else if (!string.IsNullOrWhiteSpace(key)) query["key"] = key;
+        endpoint.Query = query.ToString();
+        endpoint.Fragment = string.Empty;
+        return (endpoint.Uri.AbsoluteUri, options);
     }
 }
